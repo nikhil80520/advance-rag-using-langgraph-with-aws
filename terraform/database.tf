@@ -1,32 +1,66 @@
-# --- CLOUD SQL (POSTGRES) ---
+# --- AWS RDS POSTGRESQL + pgvector ---
 
-resource "google_sql_database_instance" "postgres" {
-  name             = "${var.app_name}-db"
-  database_version = "POSTGRES_15"
-  region           = var.region
+resource "aws_db_subnet_group" "postgres" {
+  name       = "${var.app_name}-db-subnet-group"
+  subnet_ids = [aws_subnet.public_a.id, aws_subnet.public_b.id]
 
-  settings {
-    tier = "db-f1-micro" # Smallest tier to keep costs low during dev
-    
-    ip_configuration {
-      ipv4_enabled    = true
-      # This allows Cloud Run to connect securely
-      authorized_networks {
-        name  = "all"
-        value = "0.0.0.0/0" 
-      }
-    }
+  tags = { Name = "${var.app_name} DB Subnet Group" }
+}
+
+resource "aws_security_group" "rds_sg" {
+  name   = "${var.app_name}-rds-sg"
+  vpc_id = aws_vpc.rag_vpc.id
+
+  # Allow PostgreSQL traffic from everywhere for demo purposes
+  ingress {
+    from_port   = 5432
+    to_port     = 5432
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
   }
-  deletion_protection = false # Set to true for production!
+
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
 }
 
-resource "google_sql_database" "database" {
-  name     = "rag_memory"
-  instance = google_sql_database_instance.postgres.name
+# Custom RDS Parameter Group to enable pgvector extension.
+# The 'rds.allowed_extensions' parameter must include 'vector' to allow
+# CREATE EXTENSION IF NOT EXISTS vector; to run inside the DB.
+resource "aws_db_parameter_group" "postgres_pgvector" {
+  name        = "${var.app_name}-pgvector-params"
+  family      = "postgres15"
+  description = "Parameter group with pgvector enabled"
+
+  parameter {
+    name  = "rds.allowed_extensions"
+    value = "vector"
+  }
 }
 
-resource "google_sql_user" "users" {
-  name     = "rag_admin"
-  instance = google_sql_database_instance.postgres.name
+resource "aws_db_instance" "postgres" {
+  identifier        = "${var.app_name}-db"
+  engine            = "postgres"
+  engine_version    = "15"
+
+  # db.t3.medium or higher is recommended for pgvector IVFFlat index builds.
+  # t3.micro works fine for development and small datasets.
+  instance_class    = "db.t3.micro"
+  allocated_storage = 20
+
+  db_name  = "rag_memory"
+  username = "rag_admin"
   password = var.db_password
+
+  db_subnet_group_name   = aws_db_subnet_group.postgres.name
+  vpc_security_group_ids = [aws_security_group.rds_sg.id]
+  parameter_group_name   = aws_db_parameter_group.postgres_pgvector.name
+
+  publicly_accessible = true   # Made true for local demo connections
+  skip_final_snapshot = true   # Set to false for production!
+
+  tags = { Name = "${var.app_name} Postgres + pgvector" }
 }

@@ -1,0 +1,28 @@
+version: "3.9"
+
+# ============================================================
+# Local Development Stack
+# Replaces AWS RDS PostgreSQL with local pgvector container.
+# ============================================================
+
+services:
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: rag_postgres
+    environment:
+      POSTGRES_USER:     rag_admin
+      POSTGRES_PASSWORD: localpassword
+      POSTGRES_DB:       rag_memory
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rag_admin -d rag_memory"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  postgres_data:

@@ -100,8 +100,12 @@ commands.md
 
 # --- TERRAFORM ---
 .terraform/
-*.tfstate
-*.tfstate.backup
-*.tfvars
-*.tfvars.json
-.terraform.lock.hcl
+**/*.tfstate
+**/*.tfstate.backup
+**/*.tfvars
+**/*.tfvars.json
+**/.terraform.lock.hcl
+
+# --- DATA FOLDERS ---
+DATA/
+DOCS/

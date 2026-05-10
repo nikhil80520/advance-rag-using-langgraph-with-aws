@@ -19,9 +19,9 @@ RUN apt-get update && apt-get install -y \
     libpq-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# Install python dependencies
+# Install python dependencies including Lambda Runtime Client using uv
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install uv && uv pip install --system --no-cache -r requirements.txt awslambdaric
 
 # Copy application code
 COPY . .
@@ -29,8 +29,6 @@ COPY . .
 # Set Environment Variables
 ENV PYTHONUNBUFFERED=1
 
-# Cloud Run uses the PORT env var
-EXPOSE 8080
-
-# Start the Ingestion FastAPI application
-CMD ["python", "-m", "uvicorn", "app.ingestion.processor:app", "--host", "0.0.0.0", "--port", "8080"]
+# Start the Lambda handler
+ENTRYPOINT [ "python", "-m", "awslambdaric" ]
+CMD [ "app.ingestion.lambda_handler.handler" ]

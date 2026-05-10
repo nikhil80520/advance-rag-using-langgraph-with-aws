@@ -5,34 +5,34 @@ from dotenv import load_dotenv
 load_dotenv()
 
 class Settings:
-    # --- GCP CONFIG ---
-    PROJECT_ID = os.getenv("PROJECT_ID", "dmtxpress")
-    LOCATION = os.getenv("LOCATION", "us-central1")
-    GCP_DOC_AI_LOCATION = os.getenv("GCP_DOC_AI_LOCATION", "us")
-    GCP_DOC_AI_PROCESSOR_ID = os.getenv("GCP_DOC_AI_PROCESSOR_ID")
-    RAW_BUCKET = os.getenv("GCP_RAW_BUCKET", "rag-data-raw")
-    PROCESSED_BUCKET = os.getenv("GCP_PROCESSED_BUCKET", "rag-data-processed")
+    # --- AWS CONFIG ---
+    AWS_REGION = os.getenv("AWS_REGION", "us-east-1")
+    AWS_ACCESS_KEY_ID = os.getenv("AWS_ACCESS_KEY_ID")
+    AWS_SECRET_ACCESS_KEY = os.getenv("AWS_SECRET_ACCESS_KEY")
 
-    # --- VECTOR DB (QDRANT) ---
-    QDRANT_URL = os.getenv("QDRANT_CLUSTER_ENDPOINT")
-    QDRANT_API_KEY = os.getenv("QDRANT_API_KEY")
-    QDRANT_COLLECTION = "enterprise_rag"
+    # --- S3 BUCKETS ---
+    RAW_BUCKET = os.getenv("AWS_RAW_BUCKET", "rag-data-raw")
+    PROCESSED_BUCKET = os.getenv("AWS_PROCESSED_BUCKET", "rag-data-processed")
 
-    # --- REASONING ENGINE (GROQ) ---
-    GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-    GROQ_MODEL = "llama-3.3-70b-versatile"
+    # --- VECTOR STORE: pgvector in RDS (replaces Qdrant) ---
+    # Table name used for storing document embeddings
+    VECTOR_TABLE = os.getenv("VECTOR_TABLE", "document_embeddings")
+    # Number of dimensions for Amazon Bedrock Titan Embed v2
+    EMBEDDING_DIMS = 1024
 
-    # --- DATABASE & CACHE ---
+    # --- LLM: Amazon Bedrock — Qwen3 32B (replaces Groq) ---
+    # Model ID for Qwen3 32B on Amazon Bedrock.
+    # Enable this model in the Bedrock console under "Model Access" first.
+    BEDROCK_LLM_MODEL = os.getenv("BEDROCK_LLM_MODEL", "qwen.qwen3-32b-v1:0")
+
+    # --- DATABASE (RDS PostgreSQL + pgvector) ---
     DB_USER = os.getenv("DB_USER", "rag_admin")
     DB_PASS = os.getenv("DB_PASS")
     DB_NAME = os.getenv("DB_NAME", "rag_memory")
-    DB_CONNECTION_NAME = os.getenv("DB_CONNECTION_NAME")
-    
-    REDIS_HOST = os.getenv("REDIS_HOST")
-    REDIS_PORT = os.getenv("REDIS_PORT", "6379")
+    DB_HOST = os.getenv("DB_HOST")       # RDS endpoint e.g. xxx.rds.amazonaws.com
+    DB_PORT = os.getenv("DB_PORT", "5432")
 
     # --- ENVIRONMENT MODE ---
-    # Set to "true" in your local .env to bypass Cloud SQL/Redis
     LOCAL_MODE = os.getenv("LOCAL_MODE", "false").lower() == "true"
 
     # --- OBSERVABILITY ---

@@ -1,0 +1,86 @@
+name: Build & Push to ECR
+
+on:
+  push:
+    branches: [main]
+
+env:
+  AWS_REGION: us-east-1
+  APP_NAME: enterprise-rag
+
+jobs:
+  build-and-push:
+    name: Build Docker Images & Push to ECR
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Set ECR Registry URL
+        run: echo "ECR_REGISTRY=${{ steps.login-ecr.outputs.registry }}" >> $GITHUB_ENV
+
+      # 1. Build & Push Backend Image
+      - name: Build and push Backend image
+        run: |
+          docker build \
+            -t $ECR_REGISTRY/$APP_NAME-backend:latest \
+            -t $ECR_REGISTRY/$APP_NAME-backend:${{ github.sha }} \
+            -f docker/backend.Dockerfile .
+          docker push $ECR_REGISTRY/$APP_NAME-backend:latest
+          docker push $ECR_REGISTRY/$APP_NAME-backend:${{ github.sha }}
+
+      # 2. Build & Push UI Image
+      - name: Build and push UI image
+        run: |
+          docker build \
+            -t $ECR_REGISTRY/$APP_NAME-ui:latest \
+            -t $ECR_REGISTRY/$APP_NAME-ui:${{ github.sha }} \
+            -f docker/ui.Dockerfile .
+          docker push $ECR_REGISTRY/$APP_NAME-ui:latest
+          docker push $ECR_REGISTRY/$APP_NAME-ui:${{ github.sha }}
+
+      # 3. Build & Push Ingestion Image
+      - name: Build and push Ingestion image
+        run: |
+          docker build \
+            -t $ECR_REGISTRY/$APP_NAME-ingestion:latest \
+            -t $ECR_REGISTRY/$APP_NAME-ingestion:${{ github.sha }} \
+            -f docker/ingestion.Dockerfile .
+          docker push $ECR_REGISTRY/$APP_NAME-ingestion:latest
+          docker push $ECR_REGISTRY/$APP_NAME-ingestion:${{ github.sha }}
+
+      # 4. Force ECS to pull the new images
+      - name: Deploy Backend to ECS
+        run: |
+          aws ecs update-service \
+            --cluster $APP_NAME-cluster \
+            --service $APP_NAME-backend \
+            --force-new-deployment \
+            --region $AWS_REGION
+
+      - name: Deploy UI to ECS
+        run: |
+          aws ecs update-service \
+            --cluster $APP_NAME-cluster \
+            --service $APP_NAME-ui \
+            --force-new-deployment \
+            --region $AWS_REGION
+
+      - name: Update Lambda Ingestion function
+        run: |
+          aws lambda update-function-code \
+            --function-name $APP_NAME-ingestion \
+            --image-uri $ECR_REGISTRY/$APP_NAME-ingestion:latest \
+            --region $AWS_REGION

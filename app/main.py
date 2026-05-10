@@ -1,18 +1,14 @@
-# ============================================================
-# CRITICAL: logfire MUST be configured before ALL other imports
-# so that spans from all modules are captured from the start.
-# ============================================================
-import logfire
 import os
 from dotenv import load_dotenv
 
 load_dotenv()
-logfire.configure(token=os.getenv("LOGFIRE_TOKEN"))
 
-# Now safe to import app modules - logfire is already active
-from fastapi import FastAPI, Response
+import shutil
+from fastapi import FastAPI, Response, UploadFile, File, BackgroundTasks
+from app.logger import logger
 from app.agents.graph import rag_agent
-from app.services.gcp.redis_semantic_cache import check_cache, update_cache
+from app.services.retrieval.pgvector_service import list_ingested_files
+from app.ingestion.processor import process_file
 
 from pydantic import BaseModel
 from typing import Optional
@@ -46,6 +42,60 @@ def get_graph_image():
     except Exception as e:
         return {"error": f"Could not generate graph image: {e}"}
 
+
+@app.get("/files")
+def list_files():
+    """
+    Returns all documents that have been ingested into the vector store.
+    Use this to check whether a file already exists before uploading.
+
+    Response example:
+    [
+      {
+        "filename": "kubernetes_guide.pdf",
+        "source_type": "true",
+        "chunk_count": 42,
+        "file_hash": "a3f9c1b2d4e7…",
+        "ingested_at": "2026-05-10 05:30:00+00:00"
+      }
+    ]
+    """
+    try:
+        files = list_ingested_files()
+        return {"total": len(files), "files": files}
+    except Exception as e:
+        logger.error("Failed to list ingested files: %s", e)
+        return {"total": 0, "files": [], "error": str(e)}
+
+import boto3
+from app.config import settings
+
+@app.post("/upload")
+async def upload_document(file: UploadFile = File(...)):
+    """
+    Accepts a file upload and uploads it directly to the S3 Raw Bucket.
+    This triggers the AWS Lambda Ingestion Worker via S3 ObjectCreated events.
+    """
+    try:
+        s3_client = boto3.client("s3")
+        s3_key = f"general/{file.filename}"
+        
+        # Upload directly from the FastAPI in-memory file to S3
+        s3_client.upload_fileobj(
+            file.file,
+            settings.RAW_BUCKET,
+            s3_key
+        )
+        
+        return {
+            "status": "success",
+            "message": f"File '{file.filename}' uploaded to S3! The Lambda ingestion worker has been triggered."
+        }
+        
+    except Exception as e:
+        logger.exception("Upload endpoint failed: %s", e)
+        return {"status": "error", "message": str(e)}
+
 @app.post("/query")
 def query(request: QueryRequest):
     """
@@ -61,31 +111,14 @@ def query(request: QueryRequest):
         "plan": ["Start"],
         "status": "Initializing Graph..."
     }
-    
+
     # Configuration for Memory (Thread ID)
     config = {"configurable": {"thread_id": thread_id}}
-    
-    try:
-        # 1. Check Semantic Cache first (Redis)
-        cached_response = check_cache(q)
-        if cached_response:
-            return {
-                "question": q,
-                "answer": cached_response,
-                "thought_process": ["Served from Semantic Cache (Redis)"],
-                "status": "Cache HIT",
-                "sources": []
-            }
 
-        # 2. Cache MISS: Run the full Agentic Graph
-        # Run the graph synchronously to preserve Logfire context variables
+    try:
         final_output = rag_agent.invoke(initial_state, config=config)
         answer = final_output.get("final_answer")
-        
-        # 3. Update Cache with the new answer
-        if answer:
-            update_cache(q, answer)
-        
+
         return {
             "question": q,
             "answer": answer,
@@ -94,7 +127,7 @@ def query(request: QueryRequest):
             "sources": final_output.get("documents", [])
         }
     except Exception as e:
-        logfire.error(f"❌ Backend Execution Failed: {e}")
+        logger.error("Backend execution failed: %s", e)
         return {
             "question": q,
             "answer": "I apologize, but I encountered an internal error while processing your request. Please try again later.",

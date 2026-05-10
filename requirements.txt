@@ -1,5 +1,5 @@
 # ==============================================================================
-# 🤖 ENTERPRISE AGENTIC RAG - REQUIREMENTS
+# 🤖 ENTERPRISE AGENTIC RAG - REQUIREMENTS (AWS + pgvector + Qwen3 32B Edition)
 # ==============================================================================
 
 # --- CORE API & WEB FRAMEWORK ---
@@ -13,43 +13,40 @@ numpy                       # Numerical processing
 pytz                        # Timezone handling for logs
 nest-asyncio                # Support for nested async loops in notebooks/streamlit
 
-# --- GOOGLE CLOUD PLATFORM (GCP) ---
-google-cloud-storage        # GCS for Raw and Processed file storage
-google-cloud-aiplatform     # Vertex AI (Embeddings & Ranking)
-google-cloud-discoveryengine # Vertex AI Search services
-google-cloud-documentai     # OCR & PDF Parsing via Cloud API (Replaced heavy local parsing)
-cloud-sql-python-connector  # Secure connection to Cloud SQL (Postgres)
+# --- AWS SDK ---
+boto3                       # AWS SDK: S3, Bedrock (Embeddings + Qwen3 LLM), Textract
+botocore                    # Core boto3 dependency
 
-# --- VECTOR DB & RETRIEVAL ---
-qdrant-client               # Vector Database for semantic search
-flashrank                   # Ultra-fast local cross-encoder for semantic reranking
-redis                       # Memorystore for semantic caching
-redisvl                     # Python client for Redis Vector Library (Semantic Cache)
-sqlalchemy                  # ORM for persistent conversation history
-pg8000                      # Postgres driver for Cloud SQL
-psycopg[binary]             # Required driver for langgraph-checkpoint-postgres
-psycopg_pool                # Connection pooling for high-concurrency memory
+# --- POSTGRESQL + PGVECTOR (Vector Store — replaces Qdrant entirely) ---
+psycopg2-binary             # SQLAlchemy driver dialect (postgresql+psycopg2)
+psycopg[binary]             # psycopg3: still needed for langgraph-checkpoint-postgres
+psycopg_pool                # Connection pooling for high-concurrency
+pgvector                    # pgvector Python client — provides Vector() ORM column type
+sqlalchemy                  # ORM for persistent conversation history + query logs
+pg8000                      # Pure-Python Postgres driver (used by langgraph-checkpoint)
+
 
 # --- LANGCHAIN & AGENTIC ORCHESTRATION ---
 langchain                   # Core LLM orchestration
 langgraph                   # State-machine logic for cyclic agent flows
 langgraph-checkpoint-postgres # Persistent memory for LangGraph using PostgreSQL
-langchain-google-vertexai   # Integration for Google LLMs/Embeddings
-langchain-groq              # Integration for lightning-fast Llama 3.3 models
+langchain-aws               # LangChain integration for:
+                            #   - Amazon Bedrock Qwen3 32B (ChatBedrock — LLM)
+                            #   - Amazon Bedrock Titan Embed v2 (embeddings)
 langchain-community         # Community-contributed tools and loaders
 langchain-openai            # (Optional) OpenAI compatibility layer
 pydantic>=2.0.0             # Data validation and settings management
 
 # --- DATA INGESTION & OFFICE PARSING ---
+flashrank                   # Ultra-fast local cross-encoder for semantic reranking
 unstructured                # Base library for document partitioning
+cryptography                # Cryptographic primitives for secure file handling
 python-pptx                 # Parser for PowerPoint files
 python-docx                 # Parser for Word documents
 pypdf                       # PDF manipulation for splitting large files
 beautifulsoup4              # High-speed HTML text extraction
+amazon-textract-textractor  # High-level Textract client (replaces google-cloud-documentai)
 
-# --- OBSERVABILITY & DISTRIBUTED TRACING ---
-langsmith                   # Specialized tracing for LangChain/LangGraph
-logfire                     # Pydantic Logfire for distributed system tracing
-logfire[fastapi]            # Automatic Logfire instrumentation for FastAPI
-logfire[requests]           # To link Streamlit UI traces to the backend
-loguru                      # Enhanced logging for Python
+# --- OBSERVABILITY ---
+langsmith                   # LangChain/LangGraph tracing (kept — useful for agent debugging)
+# Logging uses Python built-in logging — see app/logger.py (no extra package needed)

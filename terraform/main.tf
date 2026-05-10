@@ -1,111 +1,116 @@
-# --- CORE INFRASTRUCTURE ---
+# --- CORE AWS INFRASTRUCTURE ---
 
-# 1. Enable Required APIs
-resource "google_project_service" "services" {
-  for_each = toset([
-    "run.googleapis.com",
-    "sqladmin.googleapis.com",
-    "secretmanager.googleapis.com",
-    "artifactregistry.googleapis.com",
-    "aiplatform.googleapis.com",
-    "discoveryengine.googleapis.com",
-    "pubsub.googleapis.com",
-    "eventarc.googleapis.com",
-    "redis.googleapis.com",
-    "vpcaccess.googleapis.com",
-    "compute.googleapis.com",
-    "documentai.googleapis.com"
-  ])
-  service = each.key
-  disable_on_destroy = false
+# 1. VPC & Networking
+resource "aws_vpc" "rag_vpc" {
+  cidr_block           = "10.0.0.0/16"
+  enable_dns_support   = true
+  enable_dns_hostnames = true
+
+  tags = {
+    Name = "${var.app_name}-vpc"
+  }
 }
 
-# 2. Get Project Data
-data "google_project" "project" {
-  project_id = var.project_id
+resource "aws_subnet" "private_a" {
+  vpc_id            = aws_vpc.rag_vpc.id
+  cidr_block        = "10.0.1.0/24"
+  availability_zone = "${var.aws_region}a"
+  tags = { Name = "${var.app_name}-private-a" }
 }
 
-# 3. Networking (Required for Redis)
-resource "google_compute_network" "rag_vpc" {
-  name                    = "rag-vpc"
-  auto_create_subnetworks = true
-  depends_on              = [google_project_service.services]
+resource "aws_subnet" "private_b" {
+  vpc_id            = aws_vpc.rag_vpc.id
+  cidr_block        = "10.0.2.0/24"
+  availability_zone = "${var.aws_region}b"
+  tags = { Name = "${var.app_name}-private-b" }
 }
 
-# 4. Redis Instance (Memorystore)
-resource "google_redis_instance" "cache" {
-  name           = "rag-cache"
-  tier           = "BASIC"
-  memory_size_gb = 1
-  location_id    = "${var.region}-a"
-  authorized_network = google_compute_network.rag_vpc.id
-
-  redis_version     = "REDIS_6_X"
-  display_name      = "RAG Semantic Cache"
-
-  depends_on = [google_project_service.services]
+resource "aws_subnet" "public_a" {
+  vpc_id                  = aws_vpc.rag_vpc.id
+  cidr_block              = "10.0.10.0/24"
+  availability_zone       = "${var.aws_region}a"
+  map_public_ip_on_launch = true
+  tags = { Name = "${var.app_name}-public-a" }
 }
 
-# 5. Service Account for Ingestion
-resource "google_service_account" "ingestion_sa" {
-  account_id   = "rag-ingestion-sa"
-  display_name = "RAG Ingestion Service Account"
+resource "aws_subnet" "public_b" {
+  vpc_id                  = aws_vpc.rag_vpc.id
+  cidr_block              = "10.0.11.0/24"
+  availability_zone       = "${var.aws_region}b"
+  map_public_ip_on_launch = true
+  tags = { Name = "${var.app_name}-public-b" }
 }
 
-# Grant SA permission to read from bucket and write to logs
-resource "google_project_iam_member" "ingestion_roles" {
-  for_each = toset([
-    "roles/storage.objectAdmin",
-    "roles/logging.logWriter",
-    "roles/aiplatform.user",
-    "roles/eventarc.eventReceiver",
-    "roles/run.invoker",
-    "roles/documentai.apiUser"
-  ])
-  project = var.project_id
-  role    = each.key
-  member  = "serviceAccount:${google_service_account.ingestion_sa.email}"
+resource "aws_internet_gateway" "igw" {
+  vpc_id = aws_vpc.rag_vpc.id
+  tags   = { Name = "${var.app_name}-igw" }
 }
 
-# 6. GCS Permissions for Eventarc
-# GCS needs to be able to publish to PubSub to trigger Eventarc
-data "google_storage_project_service_account" "gcs_account" {
-  project = var.project_id
+resource "aws_route_table" "public" {
+  vpc_id = aws_vpc.rag_vpc.id
+  route {
+    cidr_block = "0.0.0.0/0"
+    gateway_id = aws_internet_gateway.igw.id
+  }
+  tags = { Name = "${var.app_name}-public-rt" }
 }
 
-resource "google_project_iam_member" "gcs_pubsub_publishing" {
-  project = var.project_id
-  role    = "roles/pubsub.publisher"
-  member  = "serviceAccount:${data.google_storage_project_service_account.gcs_account.email_address}"
+resource "aws_route_table_association" "public_a" {
+  subnet_id      = aws_subnet.public_a.id
+  route_table_id = aws_route_table.public.id
 }
 
-# 7. Eventarc Service Agent Permissions
-# The internal Eventarc account needs to be able to "Get" buckets to validate them
-resource "google_project_iam_member" "eventarc_service_agent" {
-  project = var.project_id
-  role    = "roles/eventarc.serviceAgent"
-  member  = "serviceAccount:service-${data.google_project.project.number}@gcp-sa-eventarc.iam.gserviceaccount.com"
+resource "aws_route_table_association" "public_b" {
+  subnet_id      = aws_subnet.public_b.id
+  route_table_id = aws_route_table.public.id
 }
 
-# 8. Storage Buckets
-resource "google_storage_bucket" "raw_data" {
-  name     = "${var.project_id}-rag-raw"
-  location = var.region
-  uniform_bucket_level_access = true
+# 2. S3 Buckets (replaces GCS)
+resource "aws_s3_bucket" "raw_data" {
+  bucket        = "${var.app_name}-rag-raw"
   force_destroy = true
+  tags          = { Name = "RAG Raw Data" }
 }
 
-resource "google_storage_bucket" "processed_data" {
-  name     = "${var.project_id}-rag-processed"
-  location = var.region
-  uniform_bucket_level_access = true
+resource "aws_s3_bucket" "processed_data" {
+  bucket        = "${var.app_name}-rag-processed"
   force_destroy = true
+  tags          = { Name = "RAG Processed Data" }
 }
 
-# 8. Artifact Registry for Docker Images
-resource "google_artifact_registry_repository" "repo" {
-  location      = var.region
-  repository_id = "${var.app_name}-repo"
-  description   = "Docker repository for RAG Microservices"
-  format        = "DOCKER"
+# Block public access to S3 buckets
+resource "aws_s3_bucket_public_access_block" "raw_data" {
+  bucket                  = aws_s3_bucket.raw_data.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
 }
+
+resource "aws_s3_bucket_public_access_block" "processed_data" {
+  bucket                  = aws_s3_bucket.processed_data.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+# 3. ECR Repositories (replaces Artifact Registry)
+resource "aws_ecr_repository" "backend" {
+  name                 = "${var.app_name}-backend"
+  image_tag_mutability = "MUTABLE"
+  force_delete         = true
+}
+
+resource "aws_ecr_repository" "ui" {
+  name                 = "${var.app_name}-ui"
+  image_tag_mutability = "MUTABLE"
+  force_delete         = true
+}
+
+resource "aws_ecr_repository" "ingestion" {
+  name                 = "${var.app_name}-ingestion"
+  image_tag_mutability = "MUTABLE"
+  force_delete         = true
+}
+

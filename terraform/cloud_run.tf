@@ -1,193 +1,222 @@
+# ============================================================
+# APP RUNNER SERVICES (replaces ECS Fargate + ALB)
+# ============================================================
+# App Runner manages:
+#   - Container hosting (no cluster, no task definitions)
+#   - Auto-scaling (including scale-to-zero)
+#   - Built-in HTTPS endpoint (no ALB needed)
+#   - Health checks
+# We only need a VPC Connector so App Runner can reach
+# the private RDS instance.
+# ============================================================
 
-# --- CLOUD RUN SERVICES ---
 
-# 1. Backend API Service
+# ── 1. VPC Connector — lets App Runner reach private RDS ─────────────────────
+resource "aws_security_group" "apprunner_sg" {
+  name   = "${var.app_name}-apprunner-sg"
+  vpc_id = aws_vpc.rag_vpc.id
+
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = { Name = "${var.app_name}-apprunner-sg" }
+}
+
+resource "aws_apprunner_vpc_connector" "main" {
+  vpc_connector_name = "${var.app_name}-vpc-connector"
+  subnets            = [aws_subnet.private_a.id, aws_subnet.private_b.id]
+  security_groups    = [aws_security_group.apprunner_sg.id]
+
+  tags = { Name = "${var.app_name}-vpc-connector" }
+}
 
 
-resource "google_cloud_run_v2_service" "backend" {
-  name     = "${var.app_name}-backend"
-  location = var.region
-  ingress  = "INGRESS_TRAFFIC_ALL"
+# ── 2. IAM Role — App Runner Access Role (pulls image from ECR) ──────────────
+resource "aws_iam_role" "apprunner_access_role" {
+  name = "${var.app_name}-apprunner-access-role"
 
-  template {
-    vpc_access {
-      network_interfaces {
-        network = google_compute_network.rag_vpc.name
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = "sts:AssumeRole"
+      Principal = { Service = "build.apprunner.amazonaws.com" }
+    }]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "apprunner_ecr_access" {
+  role       = aws_iam_role.apprunner_access_role.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSAppRunnerServicePolicyForECRAccess"
+}
+
+
+# ── 3. IAM Role — App Runner Instance Role (app permissions at runtime) ───────
+resource "aws_iam_role" "apprunner_instance_role" {
+  name = "${var.app_name}-apprunner-instance-role"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = "sts:AssumeRole"
+      Principal = { Service = "tasks.apprunner.amazonaws.com" }
+    }]
+  })
+}
+
+resource "aws_iam_policy" "apprunner_instance_policy" {
+  name = "${var.app_name}-apprunner-instance-policy"
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        # S3 access — read/write raw and processed document buckets
+        Effect = "Allow"
+        Action = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket"]
+        Resource = [
+          aws_s3_bucket.raw_data.arn,
+          "${aws_s3_bucket.raw_data.arn}/*",
+          aws_s3_bucket.processed_data.arn,
+          "${aws_s3_bucket.processed_data.arn}/*"
+        ]
+      },
+      {
+        # Bedrock — embeddings (Titan v2) + LLM (Qwen3 32B)
+        Effect = "Allow"
+        Action = ["bedrock:InvokeModel"]
+        Resource = [
+          "arn:aws:bedrock:${var.aws_region}::foundation-model/amazon.titan-embed-text-v2:0",
+          "arn:aws:bedrock:${var.aws_region}::foundation-model/${var.bedrock_llm_model}"
+        ]
+      },
+      {
+        # CloudWatch Logs — App Runner writes logs here automatically
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = "*"
       }
-      egress = "PRIVATE_RANGES_ONLY"
+    ]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "apprunner_instance_policy" {
+  role       = aws_iam_role.apprunner_instance_role.name
+  policy_arn = aws_iam_policy.apprunner_instance_policy.arn
+}
+
+
+# ── 4. Backend App Runner Service (FastAPI) ───────────────────────────────────
+resource "aws_apprunner_service" "backend" {
+  service_name = "${var.app_name}-backend"
+
+  source_configuration {
+    authentication_configuration {
+      access_role_arn = aws_iam_role.apprunner_access_role.arn
     }
+    image_repository {
+      image_identifier      = "${aws_ecr_repository.backend.repository_url}:latest"
+      image_repository_type = "ECR"
 
-    volumes {
-      name = "cloudsql"
-      cloud_sql_instance {
-        instances = [google_sql_database_instance.postgres.connection_name]
-      }
-    }
+      image_configuration {
+        port = "8000"
 
-    containers {
-      image = "${var.region}-docker.pkg.dev/${var.project_id}/${var.app_name}-repo/backend:latest"
-      
-      volume_mounts {
-        name       = "cloudsql"
-        mount_path = "/cloudsql"
-      }
-      
-      resources {
-        limits = {
-          cpu    = "1"
-          memory = "2Gi"
+        runtime_environment_variables = {
+          AWS_REGION            = var.aws_region
+          AWS_RAW_BUCKET        = aws_s3_bucket.raw_data.id
+          AWS_PROCESSED_BUCKET  = aws_s3_bucket.processed_data.id
+          BEDROCK_LLM_MODEL     = var.bedrock_llm_model
+          VECTOR_TABLE          = var.vector_table
+          DB_HOST               = aws_db_instance.postgres.address
+          DB_PORT               = "5432"
+          DB_USER               = "rag_admin"
+          DB_PASS               = var.db_password
+          DB_NAME               = "rag_memory"
+          LOCAL_MODE            = "false"
+          LANGSMITH_TRACING     = "true"
+          LANGSMITH_API_KEY     = var.langsmith_api_key
+          LANGSMITH_PROJECT     = var.langsmith_project
+          LANGSMITH_ENDPOINT    = "https://api.smith.langchain.com"
         }
       }
+    }
+    auto_deployments_enabled = true   # redeploys automatically on new ECR push
+  }
 
-      env {
-        name  = "PROJECT_ID"
-        value = var.project_id
-      }
-      env {
-        name  = "LOCATION"
-        value = var.region
-      }
-      env {
-        name  = "GCP_RAW_BUCKET"
-        value = google_storage_bucket.raw_data.name
-      }
-      env {
-        name  = "GCP_PROCESSED_BUCKET"
-        value = google_storage_bucket.processed_data.name
-      }
-      env {
-        name  = "GROQ_API_KEY"
-        value = var.groq_api_key
-      }
-      env {
-        name  = "QDRANT_CLUSTER_ENDPOINT"
-        value = var.qdrant_url
-      }
-      env {
-        name  = "QDRANT_API_KEY"
-        value = var.qdrant_api_key
-      }
-      env {
-        name  = "DB_CONNECTION_NAME"
-        value = google_sql_database_instance.postgres.connection_name
-      }
-      env {
-        name  = "DB_USER"
-        value = "rag_admin"
-      }
-      env {
-        name  = "DB_PASS"
-        value = var.db_password
-      }
-      env {
-        name  = "DB_NAME"
-        value = "rag_memory"
-      }
-      env {
-        name  = "DB_HOST"
-        value = "/cloudsql/${google_sql_database_instance.postgres.connection_name}"
-      }
-      env {
-        name  = "REDIS_HOST"
-        value = google_redis_instance.cache.host
-      }
-      env {
-        name  = "REDIS_PORT"
-        value = "6379"
-      }
-      env {
-        name  = "USE_SEMANTIC_CACHE"
-        value = "true"
-      }
-      env {
-        name  = "LOGFIRE_TOKEN"
-        value = var.logfire_token
-      }
-      env {
-        name  = "LANGSMITH_TRACING"
-        value = "true"
-      }
-      env {
-        name  = "LANGSMITH_API_KEY"
-        value = var.langsmith_api_key
-      }
-      env {
-        name  = "LANGSMITH_PROJECT"
-        value = var.langsmith_project
-      }
-      env {
-        name  = "LANGSMITH_ENDPOINT"
-        value = "https://api.smith.langchain.com"
-      }
+  instance_configuration {
+    instance_role_arn = aws_iam_role.apprunner_instance_role.arn
+    cpu               = "1024"   # 1 vCPU
+    memory            = "2048"   # 2 GB
+  }
+
+  network_configuration {
+    egress_configuration {
+      egress_type       = "VPC"
+      vpc_connector_arn = aws_apprunner_vpc_connector.main.arn
     }
   }
+
+  health_check_configuration {
+    protocol = "HTTP"
+    path     = "/"
+    interval = 10
+  }
+
+  tags = { Name = "${var.app_name}-backend" }
 }
 
 
-# 2. UI Service
-resource "google_cloud_run_v2_service" "ui" {
-  name     = "${var.app_name}-ui"
-  location = var.region
-  ingress  = "INGRESS_TRAFFIC_ALL"
+# ── 5. UI App Runner Service (Streamlit) ──────────────────────────────────────
+resource "aws_apprunner_service" "ui" {
+  service_name = "${var.app_name}-ui"
 
-  template {
-    containers {
-      image = "${var.region}-docker.pkg.dev/${var.project_id}/${var.app_name}-repo/ui:latest"
-      
-      ports {
-        container_port = 8501
-      }
+  source_configuration {
+    authentication_configuration {
+      access_role_arn = aws_iam_role.apprunner_access_role.arn
+    }
+    image_repository {
+      image_identifier      = "${aws_ecr_repository.ui.repository_url}:latest"
+      image_repository_type = "ECR"
 
-      resources {
-        limits = {
-          cpu    = "1"
-          memory = "2Gi"
+      image_configuration {
+        port = "8501"
+
+        runtime_environment_variables = {
+          # Points at the backend App Runner URL (HTTPS, no ALB needed)
+          BACKEND_URL       = "https://${aws_apprunner_service.backend.service_url}"
+          LANGSMITH_TRACING = "true"
+          LANGSMITH_API_KEY = var.langsmith_api_key
+          LANGSMITH_PROJECT = var.langsmith_project
+          LANGSMITH_ENDPOINT = "https://api.smith.langchain.com"
         }
       }
+    }
+    auto_deployments_enabled = true
+  }
 
-      env {
-        name  = "BACKEND_URL"
-        value = google_cloud_run_v2_service.backend.uri
-      }
-      env {
-        name  = "LOGFIRE_TOKEN"
-        value = var.logfire_token
-      }
-      env {
-        name  = "LANGSMITH_TRACING"
-        value = "true"
-      }
-      env {
-        name  = "LANGSMITH_API_KEY"
-        value = var.langsmith_api_key
-      }
-      env {
-        name  = "LANGSMITH_PROJECT"
-        value = var.langsmith_project
-      }
-      env {
-        name  = "LANGSMITH_ENDPOINT"
-        value = "https://api.smith.langchain.com"
-      }
+  instance_configuration {
+    instance_role_arn = aws_iam_role.apprunner_instance_role.arn
+    cpu               = "512"    # 0.5 vCPU  — UI is lightweight
+    memory            = "1024"   # 1 GB
+  }
+
+  network_configuration {
+    egress_configuration {
+      egress_type       = "VPC"
+      vpc_connector_arn = aws_apprunner_vpc_connector.main.arn
     }
   }
+
+  health_check_configuration {
+    protocol = "HTTP"
+    path     = "/"
+    interval = 10
+  }
+
+  tags = { Name = "${var.app_name}-ui" }
 }
-
-
-
-# --- PUBLIC ACCESS (Unauthenticated for Demo) ---
-resource "google_cloud_run_v2_service_iam_member" "backend_public" {
-  name     = google_cloud_run_v2_service.backend.name
-  location = google_cloud_run_v2_service.backend.location
-  role     = "roles/run.invoker"
-  member   = "allUsers"
-}
-
-resource "google_cloud_run_v2_service_iam_member" "ui_public" {
-  name     = google_cloud_run_v2_service.ui.name
-  location = google_cloud_run_v2_service.ui.location
-  role     = "roles/run.invoker"
-  member   = "allUsers"
-}
-
-

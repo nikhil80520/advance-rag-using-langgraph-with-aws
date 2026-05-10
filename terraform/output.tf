@@ -1,15 +1,34 @@
 output "backend_url" {
-  value = google_cloud_run_v2_service.backend.uri
+  description = "App Runner HTTPS URL for the Backend API"
+  value       = "https://${aws_apprunner_service.backend.service_url}"
 }
 
 output "ui_url" {
-  value = google_cloud_run_v2_service.ui.uri
+  description = "App Runner HTTPS URL for the UI"
+  value       = "https://${aws_apprunner_service.ui.service_url}"
 }
 
-output "db_public_ip" {
-  value = google_sql_database_instance.postgres.public_ip_address
+output "db_endpoint" {
+  description = "RDS PostgreSQL endpoint"
+  value       = aws_db_instance.postgres.endpoint
 }
 
-output "artifact_repo" {
-  value = google_artifact_registry_repository.repo.name
+output "ecr_backend_url" {
+  description = "ECR URL for backend image"
+  value       = aws_ecr_repository.backend.repository_url
+}
+
+output "ecr_ui_url" {
+  description = "ECR URL for UI image"
+  value       = aws_ecr_repository.ui.repository_url
+}
+
+output "ecr_ingestion_url" {
+  description = "ECR URL for ingestion image"
+  value       = aws_ecr_repository.ingestion.repository_url
+}
+
+output "raw_bucket_name" {
+  description = "S3 raw data bucket name"
+  value       = aws_s3_bucket.raw_data.id
 }

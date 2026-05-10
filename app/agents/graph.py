@@ -4,78 +4,93 @@ from app.agents.state import AgentState
 from app.agents.nodes.planner import planner_node
 from app.agents.nodes.retriever import retrieve_node
 from app.agents.nodes.responder import generate_node
+from app.logger import logger
 
-# 1. Initialize the State Graph
+# ── Graph Definition ──────────────────────────────────────────────────────────
+
 workflow = StateGraph(AgentState)
 
-# 2. Define the Nodes
-workflow.add_node("planner", planner_node)
+workflow.add_node("planner",   planner_node)
 workflow.add_node("retriever", retrieve_node)
 workflow.add_node("responder", generate_node)
 
-# 3. Define the Edges & Routing Logic
+
 def route_planner(state: AgentState):
-    """
-    Routes the workflow based on the planner's decision.
-    """
+    """Routes the workflow based on the planner's decision."""
     if state["current_query"] == "CONVERSATIONAL":
         return "responder"
     return "retriever"
 
+
 workflow.set_entry_point("planner")
 
-# Conditional Edge: Planner -> Router -> (Retriever OR Responder)
 workflow.add_conditional_edges(
     "planner",
     route_planner,
-    {
-        "retriever": "retriever",
-        "responder": "responder"
-    }
+    {"retriever": "retriever", "responder": "responder"},
 )
 
 workflow.add_edge("retriever", "responder")
 workflow.add_edge("responder", END)
 
-# --- HYBRID MEMORY UPGRADE ---
+
+# ── Memory / Checkpointer ─────────────────────────────────────────────────────
+
 def get_checkpointer():
     """
-    Returns a persistent Postgres checkpointer in Cloud/Production mode,
-    and falls back to in-memory checkpointer in Local mode.
+    Returns a PostgresSaver (persistent memory) or MemorySaver (local fallback).
+
+    ─── Does PostgresSaver auto-create its tables? ───────────────────────────
+    NO. You MUST call checkpointer.setup() once before the app starts serving
+    requests. setup() runs the DDL that creates these 4 tables in your RDS DB:
+
+        checkpoints           — full agent state snapshot per thread_id
+        checkpoint_blobs      — large binary data embedded in state
+        checkpoint_writes     — pending writes between graph steps
+        checkpoint_migrations — tracks schema migration versions
+
+    After the first run, setup() is idempotent — it uses IF NOT EXISTS
+    internally, so calling it on every startup is safe and recommended.
+    ─────────────────────────────────────────────────────────────────────────
     """
     from app.config import settings
-    
+
     if settings.LOCAL_MODE:
-        from langgraph.checkpoint.memory import MemorySaver
-        print("💾 Using Local MemorySaver (RAM)")
+        logger.info("Using in-memory MemorySaver (LOCAL_MODE=true)")
         return MemorySaver()
-    
+
     try:
         from langgraph.checkpoint.postgres import PostgresSaver
         from psycopg_pool import ConnectionPool
-        
-        # We define a connection string for the pool
-        # The host is the local Unix socket path created by the Cloud SQL Connector
-        conninfo = f"postgresql://{settings.DB_USER}:{settings.DB_PASS}@/{settings.DB_NAME}?host=/cloudsql/{settings.DB_CONNECTION_NAME}"
-        
-        # Initialize the pool
-        pool = ConnectionPool(conninfo=conninfo, max_size=10)
-        
-        # Use the pool to create the checkpointer
-        # We wrap it in a context manager to ensure setup happens correctly
-        with pool.connection() as conn:
-            checkpointer = PostgresSaver(conn)
-            checkpointer.setup()
-        
-        # Note: In a long-running app, the pool stays alive in the background
-        print("🐘 Using Persistent PostgresSaver (Cloud SQL Pool)")
-        return PostgresSaver(pool)
-        
+
+        conninfo = (
+            f"postgresql://{settings.DB_USER}:{settings.DB_PASS}"
+            f"@{settings.DB_HOST}:{settings.DB_PORT}/{settings.DB_NAME}"
+        )
+
+        # Open a persistent connection pool — stays alive for the app lifetime
+        pool = ConnectionPool(conninfo=conninfo, max_size=10, open=True)
+
+        # Build the checkpointer from the pool
+        checkpointer = PostgresSaver(pool)
+
+        # ── MUST call setup() before first use ────────────────────────────
+        # This creates the 4 LangGraph tables if they don't exist yet.
+        # It is IDEMPOTENT — safe to call on every startup (uses IF NOT EXISTS).
+        # Without this call, the first agent invocation will crash with:
+        #   "relation 'checkpoints' does not exist"
+        checkpointer.setup()
+        # ──────────────────────────────────────────────────────────────────
+
+        logger.info("PostgresSaver ready — LangGraph memory backed by RDS PostgreSQL")
+        return checkpointer
+
     except Exception as e:
-        from langgraph.checkpoint.memory import MemorySaver
-        print(f"⚠️ Postgres Connection Failed: {e}. Falling back to MemorySaver.")
+        logger.warning("Postgres checkpointer failed (%s) — falling back to MemorySaver", e)
         return MemorySaver()
 
-# 4. Compile the Graph with Dynamic Memory
+
+# ── Compile ───────────────────────────────────────────────────────────────────
+
 checkpointer = get_checkpointer()
-rag_agent = workflow.compile(checkpointer=checkpointer)
+rag_agent    = workflow.compile(checkpointer=checkpointer)

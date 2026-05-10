@@ -1,83 +1,109 @@
 import os
 import sys
-import uuid
 import json
-import logfire
-import vertexai
+import boto3
 
-from typing import List
-from google.cloud import storage
-from qdrant_client import QdrantClient
-from qdrant_client.http import models
+from botocore.exceptions import ClientError
+from app.logger import logger
 
 # Import local modules
 from app.config import settings
 from app.services.retrieval.embedding import embed_texts
+from app.services.retrieval.pgvector_service import (
+    ensure_table_exists,
+    upsert_embeddings,
+    wipe_collection,
+    compute_file_hash,
+    is_duplicate,
+    mark_ingested,
+    delete_by_file_hash,
+)
 from app.ingestion.loaders.pdf import parse_pdf
 from app.ingestion.loaders.html import parse_html
 from app.ingestion.loaders.text import parse_text
 from app.ingestion.chunking.splitter import chunk_text
 
-# Initialize Logfire with the Enterprise Ingestion Service Name
-logfire.configure(service_name="enterprise-ingestion-service")
+# Initialize S3 Client
+s3_client = boto3.client("s3", region_name=settings.AWS_REGION)
 
-# Initialize Vertex AI for Embeddings
-vertexai.init(project=settings.PROJECT_ID, location=settings.LOCATION)
+# Bootstrap pgvector tables (document_embeddings + ingestion_log) on startup
+ensure_table_exists()
 
-# Initialize GCS Client
-storage_client = storage.Client(project=settings.PROJECT_ID)
 
-# Initialize Qdrant Client
-qdrant_client = QdrantClient(
-    url=settings.QDRANT_URL,
-    api_key=settings.QDRANT_API_KEY
-)
 
-from fastapi import FastAPI, Request, BackgroundTasks
-import tempfile
 
-# Initialize FastAPI for Webhook Mode
-app = FastAPI()
-
-def upload_to_gcs(data, bucket_name: str, destination_blob_name: str, is_json: bool = False):
-    """
-    Uploads a file or JSON data to GCS.
-    """
-    with logfire.span("☁️ GCS Upload", bucket=bucket_name, blob=destination_blob_name):
-        try:
-            bucket = storage_client.bucket(bucket_name)
-            blob = bucket.blob(destination_blob_name)
+def upload_to_s3(data, bucket_name: str, key: str, is_json: bool = False):
+    """Uploads a file or JSON data to S3."""
+    try:
             if is_json:
-                blob.upload_from_string(json.dumps(data), content_type='application/json')
+                s3_client.put_object(
+                    Bucket=bucket_name,
+                    Key=key,
+                    Body=json.dumps(data),
+                    ContentType="application/json",
+                )
             else:
-                blob.upload_from_filename(data)
-            logfire.info(f"✅ Uploaded to {bucket_name}")
-        except Exception as e:
-            logfire.error(f"❌ GCS Upload Failed: {e}")
-            # We don't raise here for background tasks to prevent infinite retries by Eventarc
-            # unless it's a critical infrastructure failure.
+                s3_client.upload_file(data, bucket_name, key)
+            logger.info("Uploaded to s3://%s/%s", bucket_name, key)
+    except Exception as e:
+            logger.error("S3 Upload Failed: %s", e)
 
-def process_file(file_path: str, filename: str, source_type: str, skip_raw_upload: bool = False):
+
+def process_file(file_path: str, filename: str, source_type: str,
+                 skip_raw_upload: bool = False, force: bool = False):
     """
     Orchestrates the parsing, chunking, embedding, and indexing of a single file.
-    
-    Args:
-        file_path: Local path to the file
-        filename: Original name of the file
-        source_type: 'true', 'noisy', etc.
-        skip_raw_upload: Set to True if the file is ALREADY in GCS (prevents infinite loops)
-    """
-    with logfire.span("🚀 Processing File", file=filename, source=source_type):
-        try:
-            # 1. Upload RAW file to GCS (Only if not already there)
-            raw_gcs_path = f"{source_type}/{filename}"
-            
-            if not skip_raw_upload:
-                upload_to_gcs(file_path, settings.RAW_BUCKET, raw_gcs_path)
-            else:
-                logfire.info(f"⏭️ Skipping RAW upload for {filename} (Already in GCS)")
 
-            # 2. Extract Text based on extension
+    Deduplication logic (SHA-256 hash):
+    ─────────────────────────────────────────────────────────────────────────
+    1. Compute the SHA-256 hash of the file bytes BEFORE any processing.
+    2. Query the ingestion_log table for this hash.
+       • If found AND force=False  → SKIP  (already indexed, same content)
+       • If found AND force=True   → DELETE old chunks, then re-index
+       • If not found              → proceed with full ingestion
+    ─────────────────────────────────────────────────────────────────────────
+
+    Args:
+        file_path:        Local path to the file
+        filename:         Original name of the file
+        source_type:      'true', 'noisy', etc.
+        skip_raw_upload:  True when file is ALREADY in S3 (prevents infinite loops)
+        force:            True to re-index even if the file already exists
+    """
+    logger.info("Processing file: %s (type=%s)", filename, source_type)
+    try:
+        # ── STEP 1: Compute SHA-256 hash ──────────────────────────────
+            file_hash = compute_file_hash(file_path)
+            logger.info("File hash: %s... (%s)", file_hash[:16], filename)
+
+            # ── STEP 2: Deduplication check ───────────────────────────────
+            existing = is_duplicate(file_hash)
+
+            if existing:
+                if not force:
+                    logger.warning(
+                        "DUPLICATE SKIPPED: '%s' already ingested on %s as '%s' (%d chunks). Use --force to re-index.",
+                        filename, existing['ingested_at'], existing['filename'], existing['chunk_count']
+                    )
+                    return {
+                        "status": "duplicate",
+                        "filename": filename,
+                        "original_filename": existing["filename"],
+                        "ingested_at": existing["ingested_at"],
+                        "chunk_count": existing["chunk_count"],
+                    }
+                else:
+                    logger.info("FORCE RE-INDEX: Deleting %d old chunks for '%s'...", existing['chunk_count'], filename)
+                    delete_by_file_hash(file_hash)
+
+            # ── STEP 3: Upload RAW file to S3 ────────────────────────────
+            raw_s3_key = f"{source_type}/{filename}"
+            if not skip_raw_upload:
+                upload_to_s3(file_path, settings.RAW_BUCKET, raw_s3_key)
+            else:
+                logger.info("Skipping RAW upload (already in S3)")
+
+            # ── STEP 4: Extract Text based on extension ───────────────────
             ext = filename.lower().split('.')[-1]
             if ext == 'pdf':
                 full_text = parse_pdf(file_path)
@@ -89,144 +115,143 @@ def process_file(file_path: str, filename: str, source_type: str, skip_raw_uploa
                 from app.ingestion.loaders.office import parse_office
                 full_text = parse_office(file_path)
             else:
-                logfire.warning(f"⏩ Skipping unsupported file type: {filename}")
-                return
+                logger.warning("Skipping unsupported file type: %s", filename)
+                return {"status": "unsupported", "filename": filename}
 
             if not full_text or not full_text.strip():
-                logfire.warning(f"⚠️ No text extracted from {filename}")
-                return
+                logger.warning("No text extracted from %s", filename)
+                return {"status": "empty", "filename": filename}
 
-            # 3. Chunk Text
+            # ── STEP 5: Chunk ─────────────────────────────────────────────
             chunks = chunk_text(full_text)
             if not chunks:
-                return
+                return {"status": "no_chunks", "filename": filename}
 
-            # 4. Upload PROCESSED metadata to GCS
-            # Note: We ALWAYS write to the PROCESSED bucket, which Eventarc does NOT watch.
-            processed_data = {"filename": filename, "chunks": chunks, "source_type": source_type}
-            processed_gcs_path = f"{source_type}/{filename}.json"
-            upload_to_gcs(processed_data, settings.PROCESSED_BUCKET, processed_gcs_path, is_json=True)
+            # ── STEP 6: Upload PROCESSED metadata to S3 ───────────────────
+            processed_data = {
+                "filename": filename,
+                "chunks": chunks,
+                "source_type": source_type,
+                "file_hash": file_hash,
+            }
+            processed_s3_key = f"{source_type}/{filename}.json"
+            upload_to_s3(processed_data, settings.PROCESSED_BUCKET, processed_s3_key, is_json=True)
 
-            # 5. Embed and Index in Qdrant
-            with logfire.span("🧠 Vectorizing & Indexing"):
-                embeddings = embed_texts(chunks)
-                points = []
-                for i, (chunk, vector) in enumerate(zip(chunks, embeddings)):
-                    points.append(models.PointStruct(
-                        id=str(uuid.uuid4()),
-                        vector=vector,
-                        payload={
-                            "text": chunk,
-                            "source": filename,
-                            "source_type": source_type,
-                            "raw_gcs_path": f"gs://{settings.RAW_BUCKET}/{raw_gcs_path}"
-                        }
-                    ))
-                
-                qdrant_client.upsert(
-                    collection_name=settings.QDRANT_COLLECTION,
-                    points=points
-                )
-                logfire.info(f"✨ Indexed {len(points)} points to Qdrant")
+            # ── STEP 7: Embed + Index into pgvector ───────────────────────
+            # PostgreSQL does not allow null bytes in TEXT fields
+            chunks = [chunk.replace("\x00", "") for chunk in chunks]
+            embeddings = embed_texts(chunks)
+            s3_ref = f"s3://{settings.RAW_BUCKET}/{raw_s3_key}"
 
-        except Exception as e:
-            logfire.error(f"💥 Failed to process {filename}: {e}")
+            upsert_embeddings(
+                chunks=chunks,
+                embeddings=embeddings,
+                source=filename,
+                source_type=source_type,
+                s3_path=s3_ref,
+                file_hash=file_hash,
+            )
+            logger.info("Indexed %d chunks into pgvector", len(chunks))
 
-@app.post("/")
-async def eventarc_webhook(request: Request, background_tasks: BackgroundTasks):
-    """
-    Entry point for Google Cloud Eventarc triggers.
-    """
-    try:
-        data = await request.json()
-        
-        # Eventarc sends the GCS metadata in the payload
-        bucket = data.get("bucket")
-        name = data.get("name") # e.g. "true/my_doc.pdf"
-        
-        if not bucket or not name:
-            logfire.error("❌ Invalid Eventarc payload")
-            return {"status": "error", "message": "Invalid payload"}, 400
+            # ── STEP 8: Register in ingestion_log (dedup registry) ────────
+            mark_ingested(
+                filename=filename,
+                file_hash=file_hash,
+                source_type=source_type,
+                chunk_count=len(chunks),
+                s3_path=s3_ref,
+            )
 
-        logfire.info(f"📡 Eventarc Triggered: {name} in {bucket}")
-
-        # 1. Deduplication / Security Check
-        # We only process files from our RAW bucket
-        if bucket != settings.RAW_BUCKET:
-            logfire.warning(f"🛑 Ignoring event from unauthorized bucket: {bucket}")
-            return {"status": "ignored"}
-
-        # 2. Extract source_type from path (e.g. "true/file.pdf" -> "true")
-        parts = name.split('/')
-        source_type = parts[0] if len(parts) > 1 else "general"
-        filename = parts[-1]
-
-        # 3. Download to temp file and process in background
-        background_tasks.add_task(process_from_gcs, bucket, name, filename, source_type)
-
-        return {"status": "accepted", "file": name}
+            return {
+                "status": "success",
+                "filename": filename,
+                "chunk_count": len(chunks),
+                "file_hash": file_hash[:16] + "…",
+            }
 
     except Exception as e:
-        logfire.error(f"❌ Webhook Error: {e}")
-        return {"status": "error"}, 500
+        logger.exception("Error processing %s: %s", filename, e)
+        return {
+                "status": "error",
+                "filename": filename,
+                "error": str(e),
+            }
 
-async def process_from_gcs(bucket_name: str, blob_name: str, filename: str, source_type: str):
-    """
-    Downloads a file from GCS and triggers the processing pipeline.
-    """
-    with tempfile.NamedTemporaryFile(delete=False, suffix=f"_{filename}") as temp_file:
-        try:
-            bucket = storage_client.bucket(bucket_name)
-            blob = bucket.blob(blob_name)
-            blob.download_to_filename(temp_file.name)
-            
-            # CRITICAL: We set skip_raw_upload=True to prevent the Infinite Loop!
-            process_file(temp_file.name, filename, source_type, skip_raw_upload=True)
-            
-        finally:
-            if os.path.exists(temp_file.name):
-                os.remove(temp_file.name)
 
-def run_universal_ingestion(base_dir: str, explicit_source_type: str = None, wipe: bool = False):
+
+def run_universal_ingestion(base_dir: str, explicit_source_type: str = None,
+                             wipe: bool = False, force: bool = False):
     """
-    Automatically scans the directory for CLI usage.
+    Scans a local directory and ingests all supported files.
+
+    CLI flags:
+        --wipe   Delete ALL vectors and start from scratch
+        --force  Re-index files even if they were previously ingested
     """
-    with logfire.span("🌍 Universal Ingestion Started", base_directory=base_dir):
-        # Ensure Collection Exists
-        if not qdrant_client.collection_exists(settings.QDRANT_COLLECTION):
-            qdrant_client.create_collection(
-                collection_name=settings.QDRANT_COLLECTION,
-                vectors_config=models.VectorParams(size=768, distance=models.Distance.COSINE)
+    logger.info("Universal Ingestion Started in %s", base_dir)
+    if wipe:
+        logger.info("Wiping all vectors and ingestion_log...")
+        wipe_collection()
+
+    subdirs = [d for d in os.listdir(base_dir) if os.path.isdir(os.path.join(base_dir, d))]
+
+    if not subdirs:
+        source_type = explicit_source_type or "general"
+        process_directory(base_dir, source_type, force=force)
+    else:
+        for subdir in subdirs:
+            source_type = (
+                "true"  if "true"  in subdir.lower() else
+                "noisy" if "noisy" in subdir.lower() else
+                subdir
             )
-        
-        # Scan for subfolders
-        subdirs = [d for d in os.listdir(base_dir) if os.path.isdir(os.path.join(base_dir, d))]
-        
-        if not subdirs:
-            source_type = explicit_source_type or "general"
-            process_directory(base_dir, source_type)
-        else:
-            for subdir in subdirs:
-                source_type = "true" if "true" in subdir.lower() else "noisy" if "noisy" in subdir.lower() else subdir
-                dir_path = os.path.join(base_dir, subdir)
-                process_directory(dir_path, source_type)
+            dir_path = os.path.join(base_dir, subdir)
+            process_directory(dir_path, source_type, force=force)
 
-def process_directory(dir_path: str, source_type: str):
+
+def process_directory(dir_path: str, source_type: str, force: bool = False):
     files = [f for f in os.listdir(dir_path) if os.path.isfile(os.path.join(dir_path, f))]
+    results = {"success": 0, "duplicate": 0, "error": 0, "skipped": 0}
+
     for filename in files:
         file_path = os.path.join(dir_path, filename)
-        # For CLI usage, we DO want to upload the local file to GCS
-        process_file(file_path, filename, source_type, skip_raw_upload=False)
+        result = process_file(file_path, filename, source_type,
+                              skip_raw_upload=False, force=force)
+        status = result.get("status", "error")
+        if status == "success":
+            results["success"] += 1
+        elif status == "duplicate":
+            results["duplicate"] += 1
+        elif status == "error":
+            results["error"] += 1
+        else:
+            results["skipped"] += 1
+
+    logger.info(
+        "Directory '%s' complete — %d indexed, %d duplicates skipped, %d errors, %d unsupported",
+        dir_path, results['success'], results['duplicate'], results['error'], results['skipped']
+    )
+
 
 if __name__ == "__main__":
-    # Standard CLI logic
-    wipe_requested = "--wipe" in sys.argv
-    clean_args = [a for a in sys.argv if a != "--wipe"]
-    target_dir = clean_args[1] if len(clean_args) > 1 else "DATA"
+    # Usage examples:
+    #   python -m app.ingestion.processor DATA/
+    #   python -m app.ingestion.processor DATA/ --force
+    #   python -m app.ingestion.processor DATA/ --wipe
+    wipe_requested  = "--wipe"  in sys.argv
+    force_requested = "--force" in sys.argv
+
+    clean_args = [a for a in sys.argv if a not in ("--wipe", "--force")]
+    target_dir   = clean_args[1] if len(clean_args) > 1 else "DATA"
     explicit_type = clean_args[2] if len(clean_args) > 2 else None
-    
+
     if os.path.exists(target_dir):
-        run_universal_ingestion(target_dir, explicit_source_type=explicit_type, wipe=wipe_requested)
-        logfire.info("🏁 Universal Ingestion Job Completed")
+        run_universal_ingestion(
+            target_dir,
+            explicit_source_type=explicit_type,
+            wipe=wipe_requested,
+            force=force_requested,
+        )
+        logger.info("Ingestion job completed")
     else:
-        print(f"Error: Path {target_dir} does not exist.")
+        print(f"Error: Path '{target_dir}' does not exist.")

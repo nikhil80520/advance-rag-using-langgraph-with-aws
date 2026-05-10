@@ -1,33 +1,54 @@
-import vertexai
-from vertexai.language_models import TextEmbeddingModel
+import json
+import boto3
 from app.config import settings
 
-model = None
-BATCH_SIZE = 50 
+# Amazon Bedrock Titan Embeddings v2 outputs 1024 dims (v1 = 1536 dims)
+# We use v2 for a better quality/cost balance.
+# ⚠️  IMPORTANT: If you previously used Vertex AI (768 dims), you MUST
+#     recreate your Qdrant collection with size=1024 and re-ingest all docs.
+EMBEDDING_MODEL_ID = "amazon.titan-embed-text-v2:0"
+EMBEDDING_DIMS = 1024
+BATCH_SIZE = 50  # Bedrock is called per-text; keep loop batching for future APIs
 
-def get_embedding_model():
-    global model
-    if model is None:
-        # Initialize Vertex AI before loading the model
-        vertexai.init(project=settings.PROJECT_ID, location=settings.LOCATION)
-        # Reverting to TextEmbeddingModel for stability
-        model = TextEmbeddingModel.from_pretrained("text-embedding-004")
-    return model
+_bedrock_client = None
 
-def embed_query(query: str):
-    """Embeds a single query string using the stable Vertex AI API."""
-    model = get_embedding_model()
-    embeddings = model.get_embeddings([query])
-    return embeddings[0].values
 
-def embed_texts(texts: list[str]):
-    """Embeds a list of text strings in batches."""
-    model = get_embedding_model()
+def get_bedrock_client():
+    """Lazily initializes the Bedrock runtime client."""
+    global _bedrock_client
+    if _bedrock_client is None:
+        _bedrock_client = boto3.client(
+            "bedrock-runtime",
+            region_name=settings.AWS_REGION,
+            # If AWS_ACCESS_KEY_ID / SECRET are set in env, boto3 picks them up
+            # automatically. On ECS/EC2/Lambda with an IAM Role, no keys needed.
+        )
+    return _bedrock_client
+
+
+def _embed_single(text: str) -> list[float]:
+    """Embeds a single string using Amazon Bedrock Titan."""
+    client = get_bedrock_client()
+    body = json.dumps({"inputText": text})
+    response = client.invoke_model(
+        modelId=EMBEDDING_MODEL_ID,
+        body=body,
+        contentType="application/json",
+        accept="application/json",
+    )
+    result = json.loads(response["body"].read())
+    return result["embedding"]
+
+
+def embed_query(query: str) -> list[float]:
+    """Embeds a single query string using Amazon Bedrock Titan."""
+    return _embed_single(query)
+
+
+def embed_texts(texts: list[str]) -> list[list[float]]:
+    """Embeds a list of text strings. Calls Bedrock once per text."""
     all_embeddings = []
-
-    for i in range(0, len(texts), BATCH_SIZE):
-        batch = texts[i:i+BATCH_SIZE]
-        embeddings = model.get_embeddings(batch)
-        all_embeddings.extend([e.values for e in embeddings])
-
+    for text in texts:
+        embedding = _embed_single(text)
+        all_embeddings.append(embedding)
     return all_embeddings

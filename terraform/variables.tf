@@ -1,12 +1,12 @@
-variable "project_id" {
-  description = "The GCP Project ID"
+variable "aws_region" {
+  description = "The AWS region for all services"
   type        = string
+  default     = "us-east-1"
 }
 
-variable "region" {
-  description = "The GCP region for services"
+variable "aws_account_id" {
+  description = "Your AWS Account ID (12-digit number)"
   type        = string
-  default     = "us-central1"
 }
 
 variable "app_name" {
@@ -15,34 +15,18 @@ variable "app_name" {
   default     = "enterprise-rag"
 }
 
-variable "qdrant_url" {
-  description = "Qdrant Cloud endpoint"
+variable "bedrock_llm_model" {
+  description = "Amazon Bedrock model ID for the reasoning LLM (Qwen3 32B)"
   type        = string
-}
-
-variable "qdrant_api_key" {
-  description = "Qdrant Cloud API Key"
-  type        = string
-  sensitive   = true
-}
-
-variable "groq_api_key" {
-  description = "Groq API Key"
-  type        = string
-  sensitive   = true
+  default     = "qwen.qwen3-32b-v1:0"
 }
 
 variable "db_password" {
-  description = "Postgres Password"
+  description = "Postgres Password for RDS"
   type        = string
   sensitive   = true
 }
 
-variable "logfire_token" {
-  description = "Logfire Write Token"
-  type        = string
-  sensitive   = true
-}
 
 variable "langsmith_api_key" {
   type      = string
@@ -54,7 +38,15 @@ variable "langsmith_project" {
   default = "rag_scale_test"
 }
 
-variable "doc_ai_processor_id" {
-  description = "The Google Cloud Document AI Processor ID"
+variable "vector_table" {
+  description = "PostgreSQL table name used for pgvector embeddings"
   type        = string
+  default     = "document_embeddings"
+}
+
+variable "logfire_token" {
+  description = "Logfire observability token"
+  type        = string
+  sensitive   = true
+  default     = "dummy-token"
 }

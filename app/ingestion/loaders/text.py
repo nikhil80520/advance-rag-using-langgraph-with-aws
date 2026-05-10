@@ -1,13 +1,13 @@
-import logfire
+from app.logger import logger
 
-def parse_text(file_path: str):
-    """
-    Parses plain text files.
-    """
-    with logfire.span("📄 Text Parsing", filename=file_path):
-        try:
-            with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
-                return f.read()
-        except Exception as e:
-            logfire.error(f"❌ Text Parse Failed: {e}")
-            raise e
+
+def parse_text(file_path: str) -> str:
+    """Parses plain text files."""
+    try:
+        with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+            content = f.read()
+        logger.info("Text file parsed: %d characters from %s", len(content), file_path)
+        return content
+    except Exception as e:
+        logger.error("Text parse failed for %s: %s", file_path, e)
+        raise
