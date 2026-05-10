@@ -1,95 +1,103 @@
-# 🤖 Enterprise Agentic RAG (Scalable Pipeline)
+# 🤖 Enterprise AWS Agentic RAG
 
-A production-grade, cyclic RAG system built with **LangGraph**, **Google Cloud Platform (GCP)**, and **Groq**. This system distinguishes between technical "True Data" and random "Noisy Data" using semantic re-ranking and history-aware planning.
+An enterprise-grade, event-driven Retrieval-Augmented Generation (RAG) system built entirely on **AWS** using **Terraform**. This project demonstrates a highly scalable, production-ready microservices architecture leveraging **LangGraph**, **Amazon Bedrock**, and **AWS RDS PostgreSQL (pgvector)**. 
 
-## 🚀 Key Features
-*   **Agentic Intelligence**: Uses LangGraph for complex, cyclic reasoning and multi-step planning.
-*   **Enterprise Search**: Integration with **Qdrant Cloud** for high-performance vector search and **FlashRank** for ultra-fast local semantic reranking.
-*   **Observability**: Full tracing with **Pydantic Logfire** and **LangSmith** for real-time monitoring of agent decisions.
-*   **Scalable Infrastructure**: Deployed on **Google Cloud Run** with **Cloud Build** CI/CD and **VPC Connectors** for private networking.
-*   **Document Intelligence**: Uses **Google Document AI** for high-fidelity PDF parsing and data extraction.
+It acts as an intelligent agent capable of cyclic reasoning, distinguishing between high-value technical context and noisy data using local Cross-Encoder reranking.
 
 ---
 
-## 🔄 Agent Intelligence Flow
+## 🚀 Key Features
+
+*   **100% Infrastructure as Code (IaC)**: Fully provisioned using **Terraform** including custom VPCs, private subnets, security groups, RDS instances, S3 buckets, and IAM roles.
+*   **Event-Driven Data Pipeline**: Document uploads to S3 automatically trigger an **AWS Lambda** container which chunks, embeds, and vectorizes data asynchronously.
+*   **Agentic Intelligence**: Powered by **LangGraph** for multi-step reasoning, dynamic tool selection, and conversational memory tracking.
+*   **Advanced Retrieval**: Utilizes **Amazon Titan** embeddings stored in **AWS RDS pgvector**, followed by precision semantic reranking using **FlashRank** (`ms-marco-MiniLM-L-6-v2`).
+*   **Microservices Architecture**: Dockerized components (FastAPI Backend, Streamlit UI, Lambda Worker) utilizing **uv** for ultra-fast, optimized builds pushed to **Amazon ECR**.
+*   **Enterprise Observability**: Native integration with **LangSmith** and **Logfire** for tracing LLM execution graphs and performance bottlenecks.
+
+---
+
+## 🔄 Cloud Architecture & Data Flow
+
 ```mermaid
 graph TD
-    User((User)) --> UI[Streamlit UI]
-    UI --> Planner{Planner Node}
-    Planner -->|Conversational| Responder[Responder Node]
-    Planner -->|Technical| Retriever[Retriever Node]
-    Retriever --> Reranker[FlashRank Local Reranker]
-    Reranker --> Responder
-    Responder --> UI
-    Responder -.-> Memory[(LangGraph MemorySaver)]
+    User((User)) --> UI[Streamlit UI (App Runner)]
+    UI --> API[FastAPI Backend (App Runner)]
+    
+    subgraph Data Ingestion
+        API -- "Uploads PDF" --> S3[AWS S3 Raw Bucket]
+        S3 -- "s3:ObjectCreated" --> Event[S3 Event Notification]
+        Event --> Lambda[AWS Lambda Docker Container]
+        Lambda -- "Parse & Chunk" --> BedrockEmbed[Amazon Bedrock: Titan Embeddings]
+        BedrockEmbed --> DB[(AWS RDS PostgreSQL + pgvector)]
+    End
+    
+    subgraph Agentic Retrieval
+        API --> Planner{LangGraph Planner Node}
+        Planner -->|Casual| Responder[Responder Node]
+        Planner -->|Technical| Retriever[Retriever Node]
+        Retriever -- "Cosine Similarity" --> DB
+        DB --> Reranker[FlashRank Local Reranker]
+        Reranker --> BedrockLLM[Amazon Bedrock: Qwen3 32B]
+        BedrockLLM --> Responder
+    End
 ```
 
 ---
 
 ## 📂 Project Structure
+
 ```text
 ├── app/
-│   ├── agents/          # LangGraph Nodes, State, and Graph compilation
-│   ├── config.py        # Centralized environment variable management
-│   ├── ingestion/       # End-to-end data processing (Loaders, Chunking)
-│   ├── main.py          # FastAPI application entrypoint
-│   ├── services/
-│   │   ├── retrieval/   # Vector search (Qdrant), Embeddings (Vertex), Ranking (FlashRank)
-│   │   └── storage/     # Postgres Checkpointers and Redis Cache
-├── ui/                  # Streamlit interface with source transparency & reasoning steps
-├── DOCS/                # Comprehensive architectural and operational documentation
-├── DATA/                # Sample datasets (True vs Noisy documentation)
-├── Dockerfile           # Optimized production container definition
-└── requirements.txt     # Locked dependencies for local and cloud parity
+│   ├── agents/          # LangGraph Nodes, State management, and AI routing
+│   ├── ingestion/       # AWS Lambda handler, Document Loaders, and Text Splitters
+│   ├── services/        # AWS Bedrock clients, pgvector ORM, FlashRank integration
+│   └── main.py          # FastAPI application entrypoint
+├── docker/              # Optimized uv-powered Dockerfiles (UI, Backend, Lambda)
+├── terraform/           # Complete IaC (VPC, RDS, ECR, S3, Lambda, App Runner, IAM)
+├── ui/                  # Streamlit interface with chat history and source citations
+├── deploy.ps1           # CI/CD automation script for Terraform and ECR deployments
+└── docker-compose.yml   # Local development stack
 ```
 
 ---
 
-## 🏗️ Tech Stack
-*   **Orchestration**: LangChain & LangGraph
-*   **LLMs**: Groq (Llama 3.3 70B) for lightning-fast reasoning
-*   **Vector DB**: Qdrant (Cloud)
-*   **Cloud Platform**: Google Cloud Platform
-    *   **Compute**: Cloud Run (Serverless)
-    *   **Storage**: Cloud Storage (GCS)
-    *   **Database**: Cloud SQL (Postgres) & Redis
-    *   **AI Services**: Vertex AI (Embeddings), FlashRank (Local Reranking), Document AI
-*   **Observability**: Logfire (OpenTelemetry) & LangSmith
+## 🏗️ Production Tech Stack
+
+| Category | Technology Used |
+| :--- | :--- |
+| **Cloud Provider** | Amazon Web Services (AWS) |
+| **Infrastructure as Code** | Terraform |
+| **Compute & Orchestration** | AWS App Runner, AWS Lambda (Containerized), Amazon ECR |
+| **Database & Storage** | AWS RDS (PostgreSQL 15), `pgvector` extension, AWS S3 |
+| **LLMs & Embeddings** | Amazon Bedrock (`qwen3-32b-v1:0`, `amazon.titan-embed-text-v2:0`) |
+| **AI Framework** | LangGraph, LangChain |
+| **Cross-Encoder Ranking**| FlashRank (`ms-marco-MiniLM-L-6-v2`) |
+| **Backend & UI** | FastAPI, Streamlit, Docker, `uv` package manager |
 
 ---
 
-## 📚 Documentation Index
-All detailed guides are located in the [DOCS/](DOCS/) folder:
+## 🛠️ Automated AWS Deployment
 
-1.  **[System Overview](DOCS/01_SYSTEM_OVERVIEW.md)** - High-level vision and system flow.
-2.  **[Ingestion Engine](DOCS/02_INGESTION_ENGINE.md)** - How documents are parsed and indexed.
-3.  **[Node Intelligence](DOCS/03_NODE_INTELLIGENCE.md)** - The "Brain" (Planner, Retriever, Responder).
-4.  **[Observability](DOCS/04_TRACING_AND_OBSERVABILITY.md)** - Logfire and LangSmith tracing.
-5.  **[GCP Prod Setup](DOCS/05_GCP_PROD_SETUP.md)** - Step-by-step infrastructure provisioning.
-6.  **[Deployment Strategy](DOCS/06_DEPLOYMENT_STRATEGY.md)** - Cloud Build and Cloud Run details.
-7.  **[Env Variables](DOCS/07_ENVIRONMENT_VARIABLES.md)** - Complete configuration dictionary.
-8.  **[GCP Roles & Services](DOCS/08_GCP_ROLES_AND_SERVICES.md)** - IAM and service breakdown.
-9.  **[Infra Architecture](DOCS/09_INFRA_ARCHITECTURE.md)** - The 3-tier cloud blueprint.
-10. **[Known Gotchas](DOCS/12_KNOWN_GOTCHAS.md)** - GCP quirks and architectural decisions.
+This project uses a fully automated CI/CD PowerShell script to handle the "chicken-and-egg" deployment challenge of cloud infrastructure.
+
+1.  **Configure Environment**:
+    Update `terraform/terraform.tfvars` with your AWS Account ID and Database Password.
+
+2.  **Run Deployment**:
+    ```powershell
+    .\deploy.ps1
+    ```
+
+**What the automation script does:**
+1. Initializes Terraform and creates Amazon ECR Registries.
+2. Uses `uv` to build highly optimized Docker images for the UI, Backend, and Lambda.
+3. Authenticates and pushes images to AWS ECR.
+4. Provisions the custom VPC, Subnets, and Security Groups.
+5. Deploys the RDS PostgreSQL database in a private subnet.
+6. Sets up S3 buckets and configures IAM permissions.
+7. Deploys the AWS Lambda function and attaches the S3 Event Trigger.
+8. Deploys the Backend and UI to AWS App Runner via VPC Connectors.
 
 ---
-
-## 🛠️ Getting Started
-
-1.  **Clone & Install**:
-    ```bash
-    pip install -r requirements.txt
-    ```
-2.  **Configure**:
-    Copy `commands.md.example` to `commands.md` and fill in your keys.
-3.  **Run Ingestion**:
-    ```bash
-    python -m app.ingestion.processor DATA --wipe
-    ```
-4.  **Launch App**:
-    ```bash
-    uvicorn app.main:app --port 8000 & streamlit run ui/app.py
-    ```
-
----
-*Built for High-Scale Enterprise Document Intelligence.*
+*Built to demonstrate scalable, event-driven, enterprise AI architectures on AWS.*
