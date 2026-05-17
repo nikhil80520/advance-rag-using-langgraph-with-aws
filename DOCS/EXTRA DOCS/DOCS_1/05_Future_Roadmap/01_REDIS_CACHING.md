@@ -1,7 +1,7 @@
 # Redis Semantic Caching & Memory
 
 ## 🚀 Overview
-The Redis layer (GCP Memorystore) provides two critical functions: **Performance Caching** and **Conversation Memory**.
+The Redis layer (AWS ElastiCache) provides two critical functions: **Performance Caching** and **Conversation Memory**.
 
 ## 🧠 Semantic Caching
 To reduce costs and improve user experience, the system implements a semantic cache.

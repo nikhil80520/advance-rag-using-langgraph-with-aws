@@ -1,44 +1,48 @@
 # 🔑 Environment Variables & Configuration
 
-The project uses a `.env` file for local development and **GCP Secrets/Env Vars** for production. All configuration is managed via **Pydantic Settings** for strict type safety.
+The project uses a `.env` file for local development and **AWS Secrets Manager/Parameter Store** for production. All configuration is managed via **Pydantic Settings** for strict type safety.
 
 ---
 
-## 🏛️ Core Settings
+## 🏛️ AWS Configuration
 | Variable | Description | Example |
 | :--- | :--- | :--- |
-| `PROJECT_ID` | Your GCP Project ID | `dmtxpress` |
-| `LOCATION` | Primary GCP Region | `us-central1` |
+| `AWS_REGION` | AWS Region for resources | `us-east-1` |
+| `AWS_ACCESS_KEY_ID` | AWS Access Key | `AKIAIOSFODNN7EXAMPLE` |
+| `AWS_SECRET_ACCESS_KEY` | AWS Secret Key | `wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY` |
 
 ## 🧠 AI & LLM (The Brain)
 | Variable | Description | Example |
 | :--- | :--- | :--- |
-| `GROQ_API_KEY` | Key for Llama 3.3 models | `gsk_...` |
-| `GROQ_MODEL` | Specific model version | `llama-3.3-70b-versatile` |
-| `GCP_DOC_AI_PROCESSOR_ID` | ID of the OCR parser | `786e...` |
+| `BEDROCK_LLM_MODEL` | Amazon Bedrock LLM Model ID | `qwen.qwen3-32b-v1:0` |
 
 ## 📥 Ingestion & Storage
 | Variable | Description | Example |
 | :--- | :--- | :--- |
-| `RAW_BUCKET` | Destination for raw PDFs | `dmtxpress-rag-raw` |
-| `PROCESSED_BUCKET` | Destination for JSON metadata | `dmtxpress-rag-processed` |
+| `AWS_RAW_BUCKET` | S3 bucket for raw documents | `enterprise-rag-raw` |
+| `AWS_PROCESSED_BUCKET` | S3 bucket for processed data | `enterprise-rag-processed` |
 
 ## 🗄️ Persistence (The Memory)
 | Variable | Description | Example |
 | :--- | :--- | :--- |
-| `QDRANT_URL` | Cloud Qdrant Endpoint | `https://...` |
-| `QDRANT_API_KEY` | Qdrant Access Token | `xyz...` |
-| `DATABASE_URL` | Cloud SQL Postgres URI | `postgresql+pg8000://...` |
+| `DB_HOST` | RDS PostgreSQL endpoint | `xxx.rds.amazonaws.com` |
+| `DB_PORT` | PostgreSQL port | `5432` |
+| `DB_NAME` | Database name | `rag_memory` |
+| `DB_USER` | Database user | `rag_admin` |
+| `DB_PASS` | Database password | (from AWS Secrets) |
+| `VECTOR_TABLE` | pgvector table name | `document_embeddings` |
 
 ## 🕵️ Observability (The Vision)
 | Variable | Description | Example |
 | :--- | :--- | :--- |
-| `LOGFIRE_TOKEN` | Token for system tracing | `logfire_...` |
 | `LANGSMITH_API_KEY` | Token for agent logic tracing | `lsv2_...` |
+| `LANGSMITH_PROJECT` | LangSmith project name | `entreprise_rag` |
+| `LANGSMITH_TRACING` | Enable LangSmith tracing | `true` |
 
 ---
 
 ## 🔒 Security Best Practices
 1.  **Never** commit your `.env` file to Git.
-2.  In **Cloud Run**, use the "Variables & Secrets" tab to inject these values at runtime.
-3.  Use the `commands_example.md` as a template when setting up a new developer environment.
+2.  In **AWS App Runner**, use the "Environment variables" section to inject these values at runtime.
+3.  For sensitive data, use **AWS Secrets Manager** or **AWS Parameter Store**.
+4.  Use `.env.example` as a template when setting up a new developer environment.

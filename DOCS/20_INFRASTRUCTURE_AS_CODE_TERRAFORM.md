@@ -22,7 +22,7 @@ Terraform is an **Infrastructure as Code (IaC)** tool. You describe your desired
 | `ingestion.tf` | Defines the Ingestion service and the **Eventarc Trigger** logic. |
 | `variables.tf` | The "Blueprint settings." Defines what inputs (Project ID, Region) are needed. |
 | `terraform.tfvars` | **Your actual data.** Contains your secret API keys and project settings. |
-| `provider.tf` | Tells Terraform to talk to the Google Cloud (GCP) plugin. |
+| `provider.tf` | Tells Terraform to talk to the AWS provider plugin. |
 
 ---
 
@@ -58,7 +58,7 @@ graph TD
 ```
 
 ## 🧹 Pre-Deployment Checklist (The "Clean Sweep")
-Terraform works best on a blank canvas. Before your students run `terraform apply`, they should ensure these resources **do not already exist** manually in their GCP console:
+Terraform works best on a blank canvas. Before your students run `terraform apply`, they should ensure these resources **do not already exist** manually in their AWS account:
 
 *   **VPC Network**: `enterprise-rag-vpc`
 *   **VPC Connector**: `rag-connector` (Found in Serverless VPC Access)

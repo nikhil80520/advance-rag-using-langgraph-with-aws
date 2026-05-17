@@ -39,7 +39,7 @@ We organized our blueprints into logical files:
 ---
 
 ## 🧹 The "Clean Sweep" Checklist (Crucial!)
-Terraform wants to be the **sole owner** of your infrastructure. Before your first run, ensure these names are NOT already used manually in your GCP Console:
+Terraform wants to be the **sole owner** of your infrastructure. Before your first run, ensure these names are NOT already used manually in your AWS account:
 *   **VPC Network**: `rag-vpc`
 *   **VPC Connector**: `rag-connector`
 *   **Artifact Repo**: `enterprise-rag-repo`

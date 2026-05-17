@@ -21,7 +21,7 @@ The system uses SQLAlchemy to manage the `query_logs` table:
 - **ORM**: SQLAlchemy is used to handle the mapping, allowing for easy expansion (e.g., adding a `user_feedback` table later).
 
 ## 📈 Analytics Queries
-You can run these in the GCP "Query Studio":
+You can run these in your SQL client (for example, psql or DBeaver):
 - **Average Latency**: `SELECT AVG(latency) FROM query_logs;`
 - **Most Used Sources**: Use JSON functions to expand the `sources` column.
 - **Debug Reasoning**: `SELECT reasoning FROM query_logs WHERE id = '<uuid>';`

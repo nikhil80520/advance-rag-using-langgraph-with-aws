@@ -4,7 +4,7 @@ The `main.tf` file is the foundational blueprint of our entire cloud project. It
 
 ## 1. Required APIs (`google_project_service`)
 Before you can use a service in Google Cloud (like Cloud Run or Redis), you must "Enable" the API.
-* **Why it's here:** We enabled 11 different APIs (Run, SQL, Pub/Sub, Eventarc, etc.). By putting them in Terraform, we ensure that the infrastructure never fails because someone forgot to turn on a switch in the GCP Console.
+* **Why it's here:** We provision all required AWS services and permissions through Terraform. This ensures infrastructure never fails because a required resource or permission was set manually.
 
 ## 2. Networking (`google_compute_network`)
 This creates the **VPC (Virtual Private Cloud)** named `rag-vpc`.
